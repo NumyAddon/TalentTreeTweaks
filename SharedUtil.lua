@@ -17,7 +17,7 @@ Util.RightClickAtlasMarkup = CreateAtlasMarkup('NPE_RightClick', 18, 18);
 Util.LeftClickAtlasMarkup = CreateAtlasMarkup('NPE_LeftClick', 18, 18);
 Util.debug = false;
 --@debug@
-Util.debug = true;
+Util.debug = true; ---@diagnostic disable-line: duplicate-set-field
 --@end-debug@
 
 Util.GetAllClassIDs = C_SpecializationInfo.GetAllClassIDs or function()
@@ -123,6 +123,7 @@ function Util:ContinueOnAddonLoaded(addonName, callback)
 end
 
 --- @param hasOwners boolean?
+--- @return TTT_Util_Registry
 local function makeRegistry(hasOwners)
     --- @class TTT_Util_Registry
     --- @field [number] table<table|number, fun()>
