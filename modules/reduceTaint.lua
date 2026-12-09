@@ -5,7 +5,7 @@ local Main = TTT.Main;
 local Util = TTT.Util;
 local L = TTT.L;
 
-if Util.is4E then return; end
+if Util.is4E or true then return; end
 
 --- @class TTT_ReduceTaintModule: NumyConfig_Module, AceHook-3.0
 local Module = Main:NewModule('ReduceTaint', 'AceHook-3.0');
