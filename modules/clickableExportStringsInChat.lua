@@ -229,12 +229,7 @@ function Module:OpenInImportUI(exportString)
 end
 
 function Module:OpenInDefaultUI(level, exportString)
-    local talentFrame = Util:GetTalentContainerFrame();
-    if not talentFrame or not talentFrame.SetInspectString then return end
-    talentFrame:SetInspectString(exportString, level);
-    if not talentFrame:IsShown() then
-        ShowUIPanel(talentFrame);
-    end
+    Util:OpenInspectString(exportString, level);
 end
 
 local function replaceSubString(str, sStart, sEnd, replacement)

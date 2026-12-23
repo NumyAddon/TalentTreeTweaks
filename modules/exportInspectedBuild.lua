@@ -203,12 +203,7 @@ function Module:INSPECT_READY(_, guid)
             return;
         end
 
-        local talentFrame = Util:GetTalentContainerFrame();
-        if not talentFrame or not talentFrame.SetInspectString or InCombatLockdown() then return end
-        talentFrame:SetInspectString(exportString, level);
-        if not talentFrame:IsShown() then
-            ShowUIPanel(talentFrame);
-        end
+        Util:OpenInspectString(exportString, level);
     end);
 end
 
