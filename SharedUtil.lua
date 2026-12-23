@@ -298,6 +298,64 @@ function Util:GetTalentFrameIfLoaded()
     return containerFrame.TalentsFrame;
 end
 
+--- Clears a tainted table field. Blizzard's mixin does the actual write, which doesn't leave taint behind.
+local function purgeTaintedKey(tbl, key)
+    if issecurevariable(tbl, key) then return false; end
+    TextureLoadingGroupMixin.RemoveTexture({ textures = tbl }, key);
+
+    return true;
+end
+
+--- PlayerSpellsFrame's OnShow and OnHide read these fields right before updating the action bars.
+--- If they're still tainted by then, the taint spreads to the action buttons, and breaks their cooldowns until a reload.
+--- @param containerFrame PlayerSpellsFrame
+local function cleanseInspectTaint(containerFrame)
+    local wasInspecting = false;
+    for _, key in ipairs({ 'inspectUnit', 'inspectString', 'inspectStringSpecID', 'inspectStringClassID' }) do
+        wasInspecting = purgeTaintedKey(containerFrame, key) or wasInspecting;
+    end
+    purgeTaintedKey(containerFrame, 'isMinimized');
+    if purgeTaintedKey(containerFrame, 'isMinimizingEnabled') then
+        TextureLoadingGroupMixin.AddTexture({ textures = containerFrame }, 'isMinimizingEnabled');
+    end
+    if containerFrame.internalTabTracker then
+        -- without a current tab, blizzard selects one itself the next time the frame opens
+        purgeTaintedKey(containerFrame.internalTabTracker, 'tabID');
+    end
+
+    if wasInspecting then
+        -- blizzard no longer sees an inspect to clear, so the talents tab has to be told separately
+        RunNextFrame(function() containerFrame.TalentsFrame:UpdateInspecting(); end);
+    end
+end
+
+--- Opens a loadout string in the default inspect UI
+--- @param exportString string
+--- @param level number|string
+function Util:OpenInspectString(exportString, level)
+    local containerFrame = self:GetTalentContainerFrame();
+    if not containerFrame or not containerFrame.SetInspectString then return; end
+    if InCombatLockdown() then
+        UIErrorsFrame:AddMessage(ERR_NOT_IN_COMBAT, RED_FONT_COLOR:GetRGB());
+        return;
+    end
+
+    if not self.inspectCleanupHooked then
+        self.inspectCleanupHooked = true;
+        -- called early in PlayerSpellsFrame's OnHide, before it reads any of the tainted fields
+        hooksecurefunc(FrameUtil, 'UnregisterFrameForEvents', function(frame)
+            if frame == containerFrame then cleanseInspectTaint(containerFrame); end
+        end);
+    end
+
+    -- must be shown before SetInspectString taints the frame, otherwise OnShow spreads that taint to the action bars
+    if not containerFrame:IsShown() then
+        ShowUIPanel(containerFrame);
+        if not containerFrame:IsShown() then return; end
+    end
+    containerFrame:SetInspectString(exportString, tonumber(level));
+end
+
 function Util:RefreshConfigIDLookup()
     wipe(self.configIDLookup);
     local classID = PlayerUtil.GetClassID();
