@@ -348,6 +348,14 @@ function Util:OpenInspectString(exportString, level)
         end);
     end
 
+    if containerFrame:IsMinimized() then
+        -- SetInspectString would maximize the spellbook, which rebuilds and taints all its spell buttons.
+        -- Switching to the talents tab first only maximizes the container, and leaves the spellbook alone.
+        HideUIPanel(containerFrame);
+        containerFrame:SetTab(containerFrame.talentTabID);
+        cleanseInspectTaint(containerFrame);
+    end
+
     -- must be shown before SetInspectString taints the frame, otherwise OnShow spreads that taint to the action bars
     if not containerFrame:IsShown() then
         ShowUIPanel(containerFrame);
