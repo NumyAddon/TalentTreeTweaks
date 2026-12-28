@@ -5,6 +5,6 @@ https://raw.githubusercontent.com/Gethe/wow-ui-source/refs/heads/live/Interface/
       <Include file="Config\embed.xml" />
     @end-non-debug@-->
     <!--@debug@-->
-      <Script file="..\!!!NumyConfig\Config\config.lua" />
+      <Include file="..\!!!NumyConfig\Config\scripts.xml" />
     <!--@end-debug@-->
 </Ui>
