@@ -144,12 +144,19 @@ end
 function Module:OnUnitPopupMenu(rootDescription, contextData)
     for i, elementDescription in rootDescription:EnumerateElementDescriptions() do
         if MenuUtil.GetElementText(elementDescription) == INSPECT then
-            rootDescription:Insert(MenuUtil.CreateButton(L['Inspect Talents'], function()
+            local button = MenuUtil.CreateButton(L['Inspect Talents'], function()
                 local unit = contextData.unit;
                 if not unit then return; end
 
                 TTT_InspectTalents(unit);
-            end), i + 1);
+            end);
+            if not TalentViewerLoader then
+                button:SetTooltip(function(tooltip, description)
+                    GameTooltip_SetTitle(tooltip, MenuUtil.GetElementText(description));
+                    GameTooltip_AddNormalLine(tooltip, L['This will permanently taint the Talent UI']);
+                end);
+            end
+            rootDescription:Insert(button, i + 1);
 
             break;
         end
@@ -327,6 +334,7 @@ function Module:OnLoadoutMenuOpen(dropdown, rootDescription)
                 -- all this crap, is only because blizzard doesn't reset the button's script when it's reused :/
                 local attachment = button:AttachFrame('FRAME');
                 attachment:SetAllPoints();
+                attachment:SetFrameStrata(button:GetFrameStrata()); -- AttachFrame resets the strata, leaving the overlay underneath the menu
                 self:ApplyLoadoutMenuItemOverlay(attachment, configID);
             end);
         end
