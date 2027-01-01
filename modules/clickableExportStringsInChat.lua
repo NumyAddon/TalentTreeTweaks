@@ -5,12 +5,15 @@ local Main = TTT.Main;
 local Util = TTT.Util;
 local L = TTT.L;
 
-local ChatEdit_InsertLink = ChatFrameUtil and ChatFrameUtil.InsertLink or ChatEdit_InsertLink
 local ChatFrame_AddMessageEventFilter = ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter or ChatFrame_AddMessageEventFilter
 local ChatFrame_RemoveMessageEventFilter = ChatFrameUtil and ChatFrameUtil.RemoveMessageEventFilter or ChatFrame_RemoveMessageEventFilter
 
---- @class TTT_ClickableExportStringsInChat: NumyConfig_Module, AceHook-3.0
-local Module = Main:NewModule('ClickableExportStringsInChat', 'AceHook-3.0');
+local LINK_TYPE = 'talentbuild';
+local LEVELING_LINK_PATTERN = '(|Htalentbuild:%d+:%d+:[^|]+%-LVL%-[^|]+|h%[)';
+local LEVELING_ICON = CreateAtlasMarkup('GarrMission_CurrencyIcon-Xp', 16, 16);
+
+--- @class TTT_ClickableExportStringsInChat: NumyConfig_Module, AceHook-3.0, NumyAceEvent-3.0
+local Module = Main:NewModule('ClickableExportStringsInChat', 'AceHook-3.0', 'NumyAceEvent-3.0');
 Module.bitWidthHeaderVersion = 8;
 Module.bitWidthSpecID = 16;
 Module.bitWidthRanksPurchased = 6;
@@ -40,32 +43,40 @@ local events = {
     CHAT_MSG_YELL = true,
 };
 
-local function Filter(_, _, message, ...) return false, Module:ReplaceChatMessage(message), ... end
+local function Filter(_, _, message, ...)
+    local newMessage = Module:ReplaceChatMessage(message);
+    if newMessage == message then return false; end
+
+    return false, newMessage, ...;
+end
 
 local LOADOUT_SERIALIZATION_VERSION;
 local SUPPORTED_SERIALIZATION_VERSIONS = { [1] = false, [2] = true };
 function Module:OnInitialize()
     self.debug = false;
     LOADOUT_SERIALIZATION_VERSION = C_Traits.GetLoadoutSerializationVersion and C_Traits.GetLoadoutSerializationVersion() or 2;
+
+    --- @type { level: number, exportString: string }? # the talentbuild link under the cursor
+    self.hoveredLoadout = nil;
+    --- @type { level: number, exportString: string }? # the link that was under the cursor when the import overlay was pressed
+    self.importLoadout = nil;
+    self.importDialogShown = false;
+    self.reopenOnRelease = false;
+    self.importSwappedIn = false;
+
+    self:CreateOverlays();
 end
 
 function Module:OnEnable()
     for event in pairs(events) do
         ChatFrame_AddMessageEventFilter(event, Filter)
     end
-    self:SecureHook('SetItemRef');
-    for _, frameName in pairs(CHAT_FRAMES) do
-        local frame = _G[frameName];
-        self:SecureHookScript(frame, 'OnHyperlinkEnter');
-        self:SecureHookScript(frame, 'OnHyperlinkLeave');
-    end
-    self:SecureHook('FloatingChatFrame_SetupScrolling', function(frame)
-        self:SecureHookScript(frame, 'OnHyperlinkEnter');
-        self:SecureHookScript(frame, 'OnHyperlinkLeave');
-    end);
-    if Chattynator and Chattynator.API and Chattynator.API.GetHyperlinkHandler and Chattynator.API.GetHyperlinkHandler() then
-        self:SecureHookScript(Chattynator.API.GetHyperlinkHandler(), 'OnHyperlinkEnter');
-        self:SecureHookScript(Chattynator.API.GetHyperlinkHandler(), 'OnHyperlinkLeave');
+    EventRegistry:RegisterCallback('ChatFrame.OnHyperlinkEnter', self.OnHyperlinkEnter, self);
+    EventRegistry:RegisterCallback('ChatFrame.OnHyperlinkLeave', self.OnHyperlinkLeave, self);
+    local chattyHandler = Chattynator and Chattynator.API and Chattynator.API.GetHyperlinkHandler and Chattynator.API.GetHyperlinkHandler();
+    if chattyHandler then
+        self:SecureHookScript(chattyHandler, 'OnHyperlinkEnter');
+        self:SecureHookScript(chattyHandler, 'OnHyperlinkLeave');
     end
 end
 
@@ -74,6 +85,12 @@ function Module:OnDisable()
         ChatFrame_RemoveMessageEventFilter(event, Filter);
     end
     self:UnhookAll();
+    EventRegistry:UnregisterCallback('ChatFrame.OnHyperlinkEnter', self);
+    EventRegistry:UnregisterCallback('ChatFrame.OnHyperlinkLeave', self);
+    self:OnHyperlinkLeave();
+    if self.importSwappedIn then
+        self:SwapOutImportDialog();
+    end
 end
 
 function Module:GetDescription()
@@ -108,9 +125,9 @@ function Module:BuildConfig(configBuilder, db)
             print(L['Example of a regular string'], self:ReplaceChatMessage(exportString), self.db.disableDetectionFromStrings and '' or L['(was %s)']:format(exportString));
 
             local linkDisplayText = ('[%s]'):format(TALENT_BUILD_CHAT_LINK_TEXT:format(PlayerUtil.GetSpecName(), PlayerUtil.GetClassName()));
-            local linkText = LinkUtil.FormatLink('talentbuild', linkDisplayText, PlayerUtil.GetCurrentSpecID(), UnitLevel('player'), exportString);
+            local linkText = LinkUtil.FormatLink(LINK_TYPE, linkDisplayText, PlayerUtil.GetCurrentSpecID(), UnitLevel('player'), exportString);
             local chatLink = PlayerUtil.GetClassColor():WrapTextInColorCode(linkText);
-            print(L['Example of a loadout link'], self:ReplaceChatMessage(chatLink), L['(was %s)']:format(chatLink));
+            print(L['Example of a loadout link'], self:ReplaceChatMessage(chatLink));
         end,
         L['Shows an example of a clickable link in chat.']
     );
@@ -122,29 +139,66 @@ function Module:DebugPrint(...)
     end
 end
 
+function Module:CreateOverlays()
+    self.EatAllOverlay = self:CreateOverlay();
+    self.EatAllOverlay:SetScript('OnClick', function(_, button) self:OnOverlayClick(button); end);
+
+    self.EatRightOverlay = self:CreateOverlay();
+    self.EatRightOverlay:SetScript('OnClick', function(_, button) self:OnOverlayClick(button); end);
+    self.EatRightOverlay:SetPassThroughButtons('LeftButton');
+
+    self.ImportOverlay = self:CreateOverlay('InsecureActionButtonTemplate');
+    self.ImportOverlay:RegisterForClicks('AnyUp', 'AnyDown');
+    self.ImportOverlay:SetAttribute('clickbutton', TalentMicroButton);
+    self.ImportOverlay:SetScript('PreClick', function(_, button, down) self:OnImportPreClick(button, down); end);
+    self.ImportOverlay:SetScript('PostClick', function(_, button, down) self:OnImportPostClick(button, down); end);
+
+    self:UpdateOverlay();
+end
+
+--- @param template string?
+--- @return Button
+function Module:CreateOverlay(template)
+    local overlay = CreateFrame('Button', nil, UIParent, template);
+    overlay:Hide();
+    overlay:SetFrameStrata('TOOLTIP');
+    overlay:SetAllPoints(UIParent);
+    overlay:RegisterForClicks('AnyUp');
+    overlay:SetPropagateMouseMotion(true);
+
+    return overlay;
+end
+
 function Module:WrapTooltipTextInColor(clickText, action)
     return ('|cffeda55f%s|r %s'):format(clickText, (action));
 end
 
+--- @param chatFrame Frame
+--- @param link string
 function Module:OnHyperlinkEnter(chatFrame, link)
-    local linkType, addon, specID, level, exportString = string.split(':', link)
-    if not (linkType == 'addon' and addon == 'TalentTreeTweaks') then return end
+    if issecretvalue(link) then return; end
+
+    local linkType, specID, level, exportString = string.split(':', link);
+    if linkType ~= LINK_TYPE then
+        return;
+    end
     specID = tonumber(specID);
     level = tonumber(level);
+    local classID = Util.specToClassMap[specID];
+    if not (level and exportString and classID) then return; end
 
     local hasLevelingBuild = not not exportString:match(LEVELING_EXPORT_STRING_PATERN);
     local talentViewerEnabled = Main:IsTalentTreeViewerEnabled();
-    local classID = Util.specToClassMap[specID];
     local className, classFileName = GetClassInfo(classID);
     local classColor = RAID_CLASS_COLORS[classFileName];
     local specName = select(2, GetSpecializationInfoByID(specID));
     local prettyLinkText = classColor:WrapTextInColorCode(('%s %s (lvl %d)'):format(specName, className, level));
 
-    local click = L['Click:'];
-    local altClick = L['ALT + Click:'];
-    local ctrlClick = L['CTRL + Click:'];
-    local shiftLeftClick = L['Shift + Left-Click:'];
-    local shiftRightClick = L['Shift + Right-Click:'];
+    local click = Util:MakeMouseClickMarkup('left');
+    local altClick = ALT_KEY_TEXT .. ' + ' .. click;
+    local ctrlClick = CTRL_KEY_TEXT .. ' + ' .. click;
+    local shiftLeftClick = SHIFT_KEY_TEXT .. ' + ' .. click;
+    local shiftRightClick = SHIFT_KEY_TEXT .. ' + ' .. Util:MakeMouseClickMarkup('right');
 
     local actionCopyLoadout = L['Copy Loadout'];
     local actionImportLoadout = L['Import Loadout'];
@@ -153,7 +207,7 @@ function Module:OnHyperlinkEnter(chatFrame, link)
     GameTooltip:SetOwner(chatFrame, 'ANCHOR_CURSOR');
     GameTooltip:AddLine(HIGHLIGHT_FONT_COLOR:WrapTextInColorCode(('Talent Tree Tweaks - %s'):format(prettyLinkText)));
     if hasLevelingBuild then
-        GameTooltip:AddLine(CreateAtlasMarkup("GarrMission_CurrencyIcon-Xp", 16, 16) .. L['This loadout includes leveling information.']);
+        GameTooltip:AddLine(LEVELING_ICON .. L['This loadout includes leveling information.']);
     end
     if talentViewerEnabled then
         GameTooltip:AddLine(self:WrapTooltipTextInColor(click, L['Open in Talent Tree Viewer']))
@@ -166,37 +220,112 @@ function Module:OnHyperlinkEnter(chatFrame, link)
     GameTooltip:AddLine(self:WrapTooltipTextInColor(shiftLeftClick, L['Link in chat']))
     GameTooltip:AddLine(self:WrapTooltipTextInColor(shiftRightClick, actionCopyLoadout))
     GameTooltip:Show();
+
+    self.hoveredLoadout = { level = level, exportString = exportString };
+    self:RegisterEvent('MODIFIER_STATE_CHANGED', 'UpdateOverlay');
+    self:UpdateOverlay();
 end
 
 function Module:OnHyperlinkLeave()
-    if not self.showingTooltip then return end
-    GameTooltip:Hide();
+    if self.showingTooltip then
+        self.showingTooltip = false;
+        GameTooltip:Hide();
+    end
+    if not self.hoveredLoadout then return; end
+
+    self.hoveredLoadout = nil;
+    self:UnregisterEvent('MODIFIER_STATE_CHANGED');
+    self:UpdateOverlay();
 end
 
-function Module:SetItemRef(link, text, button)
-    local linkType, addon, specID, level, exportString = string.split(':', link)
-    if not (linkType == 'addon' and addon == 'TalentTreeTweaks') then return end
-
+--- @return Button? # the overlay that has to take the next click on the hovered link, nil when the click is Blizzard's to handle
+function Module:GetRelevantOverlay()
+    if not self.hoveredLoadout then return nil; end
     if IsShiftKeyDown() then
-        if 'LeftButton' == button then
-            local fixedLink = GetFixedLink(text:gsub('addon:TalentTreeTweaks', 'talentbuild'));
-            ChatEdit_InsertLink(fixedLink);
-            return;
-        else
-            Util:CopyText(exportString, L['Talent Loadout String']);
-            return;
-        end
+        -- with no edit box to insert the link into, Blizzard's handler would open the inspect instead
+        return (GetCurrentKeyBoardFocus() and self.EatRightOverlay) or self.EatAllOverlay;
     end
-    if IsControlKeyDown() then
-        self:OpenInImportUI(exportString);
-    elseif IsAltKeyDown() then
-        self:OpenInDefaultUI(level, exportString);
+    if IsControlKeyDown() then return self.ImportOverlay; end
+    if IsAltKeyDown() or not Main:IsTalentTreeViewerEnabled() then return nil; end
+
+    return self.EatAllOverlay;
+end
+
+function Module:UpdateOverlay()
+    local overlayToShow = self:GetRelevantOverlay();
+    self.EatAllOverlay:SetShown(overlayToShow == self.EatAllOverlay);
+    self.EatRightOverlay:SetShown(overlayToShow == self.EatRightOverlay);
+    self.ImportOverlay:SetShown(overlayToShow == self.ImportOverlay);
+end
+
+--- @param button mouseButton
+function Module:OnOverlayClick(button)
+    local loadout = self.hoveredLoadout;
+    if not loadout then return; end
+
+    if not IsShiftKeyDown() then
+        self:OpenInTalentTreeViewer(loadout.level, loadout.exportString);
+    elseif button ~= 'LeftButton' then
+        Util:CopyText(loadout.exportString, L['Talent Loadout String']);
+    end
+end
+
+--- @return boolean shown
+--- @return boolean inspecting # the tab shows a linked or inspected build, not the player's own talents
+function Module:GetTalentTabState()
+    local talentFrame = Util:GetTalentContainerFrameIfLoaded();
+    if
+        not talentFrame
+        or not talentFrame:IsShown()
+        or not talentFrame:IsFrameTabActive(PlayerSpellsUtil.FrameTabs.ClassTalents)
+    then
+        return false, false;
+    end
+
+    return true, talentFrame:IsInspecting();
+end
+
+--- @param button mouseButton
+--- @param down boolean
+function Module:OnImportPreClick(button, down)
+    local isLeftClick = button == 'LeftButton';
+    local talentTabShown, isInspecting = self:GetTalentTabState();
+    self.importLoadout = self.hoveredLoadout or self.importLoadout;
+    if down then
+        self.importDialogShown = false;
+        -- the import fails while a build is inspected: close the frame on press, which ends the inspect, and reopen it on release
+        self.reopenOnRelease = isLeftClick and isInspecting and not InCombatLockdown();
+    end
+
+    local useOnKeyDown = nil;
+    if self.reopenOnRelease then
+        useOnKeyDown = down;
+    end
+    self.ImportOverlay:SetAttribute('useOnKeyDown', useOnKeyDown);
+
+    local shouldClick = isLeftClick and (self.reopenOnRelease or not talentTabShown);
+    self.ImportOverlay:SetAttribute('type', (shouldClick and 'click') or nil);
+end
+
+--- @param button mouseButton
+--- @param down boolean
+function Module:OnImportPostClick(button, down)
+    local loadout = self.importLoadout;
+    if (button ~= 'LeftButton') or self.importDialogShown or not loadout then return; end
+
+    local talentTabShown, isInspecting = self:GetTalentTabState();
+    if talentTabShown and not isInspecting then
+        self.importDialogShown = true;
+        self:ShowImportDialog(loadout.exportString);
+
+        return;
+    end
+    if down then return; end
+
+    if InCombatLockdown() then
+        UIErrorsFrame:AddMessage(ERR_NOT_IN_COMBAT, RED_FONT_COLOR:GetRGB());
     else
-        if Main:IsTalentTreeViewerEnabled() then
-            self:OpenInTalentTreeViewer(level, exportString);
-        else
-            self:OpenInDefaultUI(level, exportString);
-        end
+        Main:Print(L['Could not open the Talents tab to import the loadout.']);
     end
 end
 
@@ -215,17 +344,158 @@ function Module:OpenInTalentTreeViewer(level, exportString)
     TalentViewer:ImportLoadout(exportString);
 end
 
-function Module:OpenInImportUI(exportString)
-    local talentFrame = Util:GetTalentContainerFrame();
-    if not talentFrame:IsShown() then
-        ShowUIPanel(talentFrame);
+--- @param exportString string
+function Module:ShowImportDialog(exportString)
+    local dialog = ClassTalentLoadoutImportDialog;
+    local importEditBox = dialog.ImportControl:GetEditBox();
+    if self.importSwappedIn then
+        importEditBox:SetText(exportString);
+
+        return;
     end
-    ClassTalentLoadoutImportDialog.NameControl:GetEditBox():SetAutoFocus(true);
-    ClassTalentLoadoutImportDialog.ImportControl:GetEditBox():SetAutoFocus(false);
-    ClassTalentLoadoutImportDialog:ShowDialog();
-    ClassTalentLoadoutImportDialog.ImportControl:GetEditBox():SetText(exportString);
-    ClassTalentLoadoutImportDialog.NameControl:GetEditBox():SetAutoFocus(false);
-    ClassTalentLoadoutImportDialog.ImportControl:GetEditBox():SetAutoFocus(true);
+    if dialog:IsShown() then
+        StaticPopupSpecial_Hide(dialog); -- ShowDialog would otherwise hide it first, so let's just manually hide it here
+    end
+    self:SwapInImportDialog();
+
+    local nameEditBox = dialog.NameControl:GetEditBox();
+    nameEditBox:SetAutoFocus(true);
+    importEditBox:SetAutoFocus(false);
+    dialog:ShowDialog();
+    importEditBox:SetText(exportString);
+    nameEditBox:SetAutoFocus(false);
+    importEditBox:SetAutoFocus(true);
+end
+
+--- @return Frame
+function Module:GetImportDialogProxy()
+    if self.ImportDialogProxy then return self.ImportDialogProxy; end
+
+    local dialog = ClassTalentLoadoutImportDialog;
+    local proxy = CreateFrame('Frame', nil, dialog);
+    proxy:SetAllPoints(dialog);
+    proxy:SetUsingParentLevel(true); -- like the dialog's Border, so the controls keep their frame level
+    proxy.OnAccept = function() self:OnImportAccept(); end;
+    proxy.OnCancel = function() dialog:OnCancel(); end;
+    proxy.OnTextChanged = function() self:OnImportTextChanged(); end;
+    proxy:SetScript('OnHide', function() self:SwapOutImportDialog(); end);
+    self.ImportDialogProxy = proxy;
+
+    self.ImportAcceptButton = CreateFrame('Button', nil, proxy, 'ClassTalentLoadoutDialogButtonTemplate');
+    self.ImportAcceptButton:Hide();
+    self.ImportAcceptButton:SetPoint('BOTTOMRIGHT', dialog.ContentArea, 'BOTTOM', -5, 0); -- where the dialog's own AcceptButton sits
+    self.ImportAcceptButton:SetText(HUD_CLASS_TALENTS_IMPORT_LOADOUT_ACCEPT_BUTTON);
+    self.ImportAcceptButton:SetDisabledTooltip(HUD_CLASS_TALENTS_IMPORT_ERROR_IMPORT_STRING_AND_NAME);
+    self.ImportAcceptButton:SetOnClickHandler(function() self:OnImportAccept(); end);
+
+    return proxy;
+end
+
+function Module:SwapInImportDialog()
+    local dialog = ClassTalentLoadoutImportDialog;
+    local proxy = self:GetImportDialogProxy();
+    dialog.ImportControl:SetParent(proxy);
+    dialog.NameControl:SetParent(proxy);
+    self.importSwappedIn = true;
+
+    local checkbox = self:GetImportIntoCurrentCheckbox();
+    if checkbox and not self.importCheckboxHooked then
+        self.importCheckboxHooked = true;
+        checkbox:HookScript('OnClick', function()
+            if self.importSwappedIn then self:UpdateImportAcceptButton(); end
+        end);
+    end
+    self:UpdateImportAcceptButton();
+end
+
+function Module:SwapOutImportDialog()
+    if not self.importSwappedIn then return; end
+
+    local dialog = ClassTalentLoadoutImportDialog;
+    dialog.ImportControl:SetParent(dialog);
+    dialog.NameControl:SetParent(dialog);
+    self.importSwappedIn = false;
+    self.ImportAcceptButton:Hide();
+    dialog.AcceptButton:SetShown(not self:IsImportIntoCurrentChecked());
+end
+
+--- @return CheckButton?
+function Module:GetImportIntoCurrentCheckbox()
+    --- @type TTT_ImportIntoCurrentLoadout
+    local importModule = Main:GetModule('ImportIntoCurrentLoadout');
+
+    return importModule.checkbox;
+end
+
+--- @return boolean
+function Module:IsImportIntoCurrentChecked()
+    local checkbox = self:GetImportIntoCurrentCheckbox();
+
+    return (checkbox and checkbox:IsShown() and checkbox:GetChecked()) or false;
+end
+
+function Module:UpdateImportAcceptButton()
+    local dialog = ClassTalentLoadoutImportDialog;
+    dialog.AcceptButton:Hide();
+    self.ImportAcceptButton:SetShown(not self:IsImportIntoCurrentChecked());
+    self.ImportAcceptButton:SetEnabled(dialog.AcceptButton:IsEnabled());
+end
+
+function Module:OnImportTextChanged()
+    ClassTalentLoadoutImportDialog:OnTextChanged();
+    self:UpdateImportAcceptButton();
+end
+
+function Module:OnImportAccept()
+    local dialog = ClassTalentLoadoutImportDialog;
+    if not dialog.AcceptButton:IsEnabled() then return; end
+
+    local success, errorText = self:ImportAsNewLoadout(dialog.ImportControl:GetText(), dialog.NameControl:GetText());
+    if success then
+        StaticPopupSpecial_Hide(dialog);
+    else
+        ClassTalentImportExportMixin:ShowImportError(errorText);
+    end
+end
+
+local function SetTrue(tbl, key)
+    TextureLoadingGroupMixin.AddTexture({ textures = tbl }, key);
+end
+
+--- manually import, since going through the talent UI taints -.-
+--- @param importText string
+--- @param loadoutName string
+--- @return boolean success
+--- @return string? errorText
+function Module:ImportAsNewLoadout(importText, loadoutName)
+    local talentsTab = Util:GetTalentFrame();
+    -- if the talent UI isn't showing, the dropdown won't be correct
+    if talentsTab:IsInspecting() or not talentsTab:IsVisible() then return false, LOADOUT_ERROR_IMPORT_FAILED; end
+
+    local ImportExportMixin = ClassTalentImportExportMixin;
+    local importStream = ExportUtil.MakeImportDataStream(importText);
+    local headerValid, serializationVersion, specID, treeHash = ImportExportMixin:ReadLoadoutHeader(importStream);
+    if not headerValid then return false, LOADOUT_ERROR_BAD_STRING; end
+    if serializationVersion ~= LOADOUT_SERIALIZATION_VERSION then return false, LOADOUT_ERROR_SERIALIZATION_VERSION_MISMATCH; end
+    if specID ~= PlayerUtil.GetCurrentSpecID() then return false, LOADOUT_ERROR_WRONG_SPEC; end
+
+    local configID = C_ClassTalents.GetActiveConfigID();
+    local treeID = C_ClassTalents.GetTraitTreeForSpec(specID);
+    if not configID or not treeID then return false, LOADOUT_ERROR_IMPORT_FAILED; end
+    if not ImportExportMixin:IsHashEmpty(treeHash) and not ImportExportMixin:HashEquals(treeHash, C_Traits.GetTreeHash(treeID)) then
+        return false, LOADOUT_ERROR_TREE_CHANGED;
+    end
+
+    local loadoutContent = ImportExportMixin:ReadLoadoutContent(importStream, treeID);
+    local entries = ImportExportMixin:ConvertToImportLoadoutEntryInfo(configID, treeID, loadoutContent);
+    local success, errorText = C_ClassTalents.ImportLoadout(configID, entries, loadoutName, importText);
+    if not success then return false, errorText or LOADOUT_ERROR_IMPORT_FAILED; end
+
+    if #entries > 0 then
+        SetTrue(talentsTab, 'nextNewConfigRequiresPopulatedCheck');
+    end
+
+    return true;
 end
 
 function Module:OpenInDefaultUI(level, exportString)
@@ -242,13 +512,12 @@ local function replaceSubString(str, sStart, sEnd, replacement)
 end
 
 function Module:ReplaceChatMessage(message)
-    message = message:gsub('(|Htalentbuild:(%d+):(%d+):([^|]+)|h)', '|Haddon:TalentTreeTweaks:%2:%3:%4|h');
     if self.db.disableDetectionFromStrings then
-        return (message:gsub('(|Haddon:TalentTreeTweaks:%d+:%d+:[^|]+%-LVL%-[^|]+|h%[)', '%1' .. CreateAtlasMarkup("GarrMission_CurrencyIcon-Xp", 16, 16)));
+        return (message:gsub(LEVELING_LINK_PATTERN, '%1' .. LEVELING_ICON));
     end
 
     local importStringPattern = '([A-Za-z0-9+/=]+)';
-    local prefixPattern = '|Haddon:TalentTreeTweaks:(%d+):(%d+):$';
+    local prefixPattern = '|Htalentbuild:(%d+):(%d+):$';
 
     local toReplace = {};
 
@@ -291,7 +560,6 @@ function Module:ReplaceChatMessage(message)
                     specID = specID,
                     level = requiredLevel,
                     importString = importString,
-                    wrapInLink = true,
                 });
             end
         end
@@ -301,24 +569,16 @@ function Module:ReplaceChatMessage(message)
 
     for i = #toReplace, 1, -1 do
         local item = toReplace[i];
-        local replacement = string.format(
-            '|Haddon:TalentTreeTweaks:%d:%d:%s|h',
-            item.specID,
-            item.level,
-            item.importString
-        );
-        if item.wrapInLink then
-            local classID = Util.specToClassMap[item.specID];
-            local className, classFileName = GetClassInfo(classID);
-            local classColor = RAID_CLASS_COLORS[classFileName];
-            local specName = select(2, GetSpecializationInfoByID(item.specID));
-            local linkTextFormat = ('[%s]|h'):format(TALENT_BUILD_CHAT_LINK_TEXT or 'Talents: %s %s')
-            replacement = classColor:WrapTextInColorCode(replacement .. linkTextFormat:format(specName, className));
-        end
-        message = replaceSubString(message, item.rStart, item.rEnd, replacement);
+        local classID = Util.specToClassMap[item.specID];
+        local className, classFileName = GetClassInfo(classID);
+        local classColor = RAID_CLASS_COLORS[classFileName];
+        local specName = select(2, GetSpecializationInfoByID(item.specID));
+        local linkDisplayText = ('[%s]'):format((TALENT_BUILD_CHAT_LINK_TEXT or 'Talents: %s %s'):format(specName, className));
+        local linkText = LinkUtil.FormatLink(LINK_TYPE, linkDisplayText, item.specID, item.level, item.importString);
+        message = replaceSubString(message, item.rStart, item.rEnd, classColor:WrapTextInColorCode(linkText));
     end
 
-    return (message:gsub('(|Haddon:TalentTreeTweaks:%d+:%d+:[^|]+%-LVL%-[^|]+|h%[)', '%1' .. CreateAtlasMarkup("GarrMission_CurrencyIcon-Xp", 16, 16)));
+    return (message:gsub(LEVELING_LINK_PATTERN, '%1' .. LEVELING_ICON));
 end
 
 local validStringsCache = {};

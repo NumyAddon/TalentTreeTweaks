@@ -74,9 +74,12 @@ function Module:OverrideSpendPointsButton(specPage)
     button:SetScript('OnEnter', function()
         GameTooltip:SetOwner(button, 'ANCHOR_TOP');
         GameTooltip:SetText(L['Bulk Apply Knowledge']);
-        GameTooltip:AddLine(L['|cffeda55fClick|r to spend a point on this path.'], 1, 1, 1, true);
-        GameTooltip:AddLine(L['|cffeda55fCTRL-Click|r to spend up to the next 5 point breakpoint.'], 1, 1, 1, true);
-        GameTooltip:AddLine(L['|cffeda55fShift-Click|r to spend all points on this path.'], 1, 1, 1, true);
+        local click = Util:MakeMouseClickMarkup('left');
+        local ctrlClick = ('|cffeda55f%s + |r%s'):format(CTRL_KEY_TEXT, click);
+        local shiftClick = ('|cffeda55f%s + |r%s'):format(SHIFT_KEY_TEXT, click);
+        GameTooltip:AddLine(L['%s to spend a point on this path.']:format(click), 1, 1, 1, true);
+        GameTooltip:AddLine(L['%s to spend up to the next 5 point breakpoint.']:format(ctrlClick), 1, 1, 1, true);
+        GameTooltip:AddLine(L['%s to spend all points on this path.']:format(shiftClick), 1, 1, 1, true);
         GameTooltip:Show();
     end);
 end

@@ -327,7 +327,7 @@ function Module:OnLoadoutMenuOpen(dropdown, rootDescription)
                 if frame ~= GameTooltip:GetOwner() or not GameTooltip:IsShown() then
                     GameTooltip:SetOwner(frame, "ANCHOR_RIGHT");
                 end
-                GameTooltip:AddLine(L["Right-click to share"]);
+                GameTooltip:AddLine(L['%s to share']:format(Util:MakeMouseClickMarkup('right')));
                 GameTooltip:Show();
             end);
             elementDescription:AddInitializer(function(button, description, menu)

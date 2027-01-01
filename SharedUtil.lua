@@ -13,8 +13,6 @@ local LTT = LibStub('LibTalentTree-1.0');
 Util.LibTalentTree = LTT;
 
 Util.PlayerKey = UnitName('player') .. '-' .. GetRealmName();
-Util.RightClickAtlasMarkup = CreateAtlasMarkup('NPE_RightClick', 18, 18);
-Util.LeftClickAtlasMarkup = CreateAtlasMarkup('NPE_LeftClick', 18, 18);
 Util.debug = false;
 --@debug@
 Util.debug = true; ---@diagnostic disable-line: duplicate-set-field
@@ -266,6 +264,25 @@ function Util:AddToCombatLockdownQueue(func, ...)
     tinsert(eventFrame.combatLockdownQueue, { func = func, args = { ... } });
 end
 
+--- @param button "left"|"middle"|"right"|"scroll"
+--- @param size number? # target height
+--- @return string
+function Util:MakeMouseClickMarkup(button, size)
+    local file = [[Interface\Addons\TalentTreeTweaks\media\mouse-buttons]];
+    local fileWidth, fileHeight = 98, 28;
+    local segments = {
+        left = { offset = 0, width = 22 },
+        middle = { offset = 22, width = 22 },
+        right = { offset = 44, width = 22 },
+        scroll = { offset = 66, width = 32 }, -- includes arrows on the side
+    };
+
+    local segment = assert(segments[button], 'Incorrect button passed');
+    local height, top, bottom = size or 18, 0, 1;
+    local width = (segment.width / fileHeight) * height;
+
+    return CreateTextureMarkup(file, fileWidth, fileHeight, width, height, segment.offset / fileWidth, (segment.offset + segment.width) / fileWidth, top, bottom);
+end
 
 function Util:CopyText(text, optionalTitleSuffix)
     StaticPopup_Show(self.dialogName, optionalTitleSuffix or '', nil, text);

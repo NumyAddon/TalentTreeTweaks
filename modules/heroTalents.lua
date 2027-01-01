@@ -72,7 +72,7 @@ function Module:SetupHeroTalentToggleButton(talentsTab)
                 GameTooltip:SetOwner(button, 'ANCHOR_RIGHT');
             end
             GameTooltip:SetText(L['%s Switch to %s']:format(
-                Util.RightClickAtlasMarkup,
+                Util:MakeMouseClickMarkup('right'),
                 WHITE_FONT_COLOR:WrapTextInColorCode(self:GetTargetHeroSpecName(container))
             ));
             GameTooltip:Show();

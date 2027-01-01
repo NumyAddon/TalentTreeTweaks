@@ -546,7 +546,7 @@ function Module:ReportPurchases(configID, treeID, entryIDs, purchasedChoiceNode)
             '|cff71d5ff|Haddon:%s:%d|h[%s%s]|h|r',
             OPEN_UI_LINK_NAME,
             treeID,
-            CreateAtlasMarkup('NPE_LeftClick', 18, 18),
+            Util:MakeMouseClickMarkup('left'),
             L['Toggle UI']
         ));
     end

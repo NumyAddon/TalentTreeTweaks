@@ -88,7 +88,7 @@ do
     function respecButtonMixin:OnEnter()
         GameTooltip:SetOwner(self, 'ANCHOR_RIGHT');
         GameTooltip:SetText(self.name);
-        GameTooltip:AddLine(L['Click to respec to this specialization.']);
+        GameTooltip:AddLine(L['%s to respec to this specialization.']:format(Util:MakeMouseClickMarkup('left')));
         GameTooltip:Show();
     end
     function respecButtonMixin:OnLeave() GameTooltip:Hide() end
